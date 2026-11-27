@@ -190,6 +190,19 @@ h1,h2,p{margin:0}
 .flip .mean{font-weight:700; font-size:clamp(1.7rem,7vw,2.7rem); text-align:center; text-wrap:balance; color:var(--leaf-d); line-height:1.15}
 .flip .sub{font-family:var(--f-word); color:var(--muted); font-size:1.1rem}
 @media (prefers-reduced-motion: reduce){ .flip.turning .inner{animation:none} }
+.gapword .gap.fg{min-width:.9em; margin:0 3px}
+.gap.fg.ok{border-bottom-color:var(--ok)}
+.gap.fg.hint::before{content:attr(data-g); color:#c3d6ca}
+.ltile.gone{opacity:.3; text-decoration:line-through; background:#ffe1d8; box-shadow:none}
+.mcols{display:grid; grid-template-columns:1fr 1fr; gap:14px; width:min(100%,560px)}
+.mcol{display:flex; flex-direction:column; gap:12px}
+.mpic,.mword{background:#fff; border-radius:24px; box-shadow:0 6px 0 var(--shade); min-height:78px; display:grid; place-items:center; padding:8px}
+.mpic .pic{font-size:3.2rem}
+.mword{font-family:var(--f-word); font-weight:700; font-size:1.7rem}
+.mpic.sel,.mword.sel{background:var(--sun); box-shadow:0 6px 0 var(--sun-d)}
+.mpic.done,.mword.done{background:#c9f5d9; box-shadow:0 6px 0 #7fd7a1; opacity:.8}
+.unit .ex{font-size:.92rem; color:var(--muted); font-weight:600}
+.unit.big4 .letters{font-size:3rem}
 .spark{position:fixed; z-index:30; pointer-events:none; font-size:1.6rem; animation:spark .9s ease-out forwards}
 @keyframes spark{to{transform:translate(var(--dx),var(--dy)) scale(.4); opacity:0}}
 @media (prefers-reduced-motion: no-preference){

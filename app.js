@@ -193,10 +193,47 @@ function ttsSay(text, id) {
     } catch (e) { res(); }
   });
 }
-/* a real recording when one exists for the word (computer version with the audio folder), otherwise the computer voice */
+/* Daniel's voice: clips made with the same natural voice as the IH randomiser (Kokoro "Bella"), kept in a few pack files.
+   Order: that voice -> a book recording (computer version) -> the device voice */
+const VP = { packs: {}, el: null };
+function voiceEl() { if (!VP.el) { try { VP.el = new Audio(); VP.el.preload = 'auto'; } catch (e) {} } return VP.el; }
+/* iPad Safari only lets a sound start if the player was first started by a tap, so one shared player is opened with the first touch */
+function unlockVoice() {
+  try {
+    const a = voiceEl(); if (!a || VP.unlocked) return; VP.unlocked = true;
+    a.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+    const p = a.play(); if (p && p.catch) p.catch(() => { VP.unlocked = false; });
+  } catch (e) {}
+}
+document.addEventListener('pointerdown', unlockVoice, { once: false, passive: true });
+function voicePack(n) {
+  if (!VP.packs[n]) VP.packs[n] = fetch('voice/pack-' + n + '.bin').then(r => { if (!r.ok) throw new Error('pack'); return r.arrayBuffer(); }).catch(e => { delete VP.packs[n]; throw e; });
+  return VP.packs[n];
+}
+function playVoice(e, text, id) {
+  return new Promise(res => {
+    let done = false, mine = null;
+    const fin = () => { if (done) return; done = true; if (mine) { try { URL.revokeObjectURL(mine); } catch (x) {} } res(); };
+    const fail = () => { if (done) return; done = true; if (id === sayId) sayOld(text, id).then(res); else res(); };
+    voicePack(e[0]).then(buf => {
+      if (id !== sayId) return fin();
+      const a = voiceEl(); if (!a) return fail();
+      try { speechSynthesis.cancel(); } catch (x) {}
+      mine = URL.createObjectURL(new Blob([buf.slice(e[1], e[1] + e[2])], { type: 'audio/mpeg' }));
+      curAudio = a; a.onended = fin; a.onerror = fail; a.src = mine;
+      const p = a.play(); if (p && p.catch) p.catch(fail);
+      setTimeout(fin, 12000);
+    }).catch(fail);
+  });
+}
 function say(text) {
   const id = ++sayId;
   stopAudio();
+  const V = window.VOICE_IDX, e = V && V[slug(text)];
+  return e ? playVoice(e, text, id) : sayOld(text, id);
+}
+/* a real recording when one exists for the word (computer version with the audio folder), otherwise the computer voice */
+function sayOld(text, id) {
   const A = window.WORD_AUDIO, file = A && A[slug(text)];
   if (!file) return ttsSay(text, id);
   return new Promise(res => {
@@ -210,7 +247,7 @@ function say(text) {
     } catch (e) { fallback(); }
   });
 }
-function loadAudioIndex() { try { const sc = document.createElement('script'); sc.src = 'audio/index.js'; sc.onerror = () => {}; document.head.appendChild(sc); } catch (e) {} }
+function loadAudioIndex() { ['voice/index.js', 'audio/index.js'].forEach(f => { try { const sc = document.createElement('script'); sc.src = f; sc.onerror = () => {}; document.head.appendChild(sc); } catch (e) {} }); }
 /* Vietnamese guidance is spoken only when the device has a real Vietnamese voice; it never falls back to an English voice */
 const viVoice = () => voices.find(v => /^vi([-_]|$)/i.test(v.lang || '')) || null;
 function sayVi(text) {
@@ -988,6 +1025,25 @@ function spellPool(minLen, maxLen) {
   for (const w of shuffle(BANK_ORDER)) if (pool.length < 12 && ok(w) && !pool.includes(w)) pool.push(w);
   return pool;
 }
+/* words he gets wrong in the spelling games and writing steps are remembered, and come back more often until he gets them right */
+const HARD_KINDS = { fill: 1, wrong: 1, lcwc: 1 };
+function markHard(w, bad) {
+  S.hard = S.hard || {};
+  if (bad) S.hard[w] = Math.min(9, (S.hard[w] || 0) + 1);
+  else if (S.hard[w]) { S.hard[w]--; if (!S.hard[w]) delete S.hard[w]; }
+  save();
+}
+function hardWords() { return Object.keys(S.hard || {}).filter(w => IDX[w]).sort((a, b) => S.hard[b] - S.hard[a]); }
+/* n words for a game: up to 2 of his hard words (or only those), the rest from what he has learned */
+function pickPractice(n, minLen, maxLen, onlyHard) {
+  const ok = w => /^[a-z]+$/.test(w) && w.length >= minLen && w.length <= maxLen && IDX[w];
+  const hard = hardWords().filter(ok);
+  const take = onlyHard ? hard.slice(0, n) : sample(hard, Math.min(2, hard.length, n));
+  const rest = spellPool(minLen, maxLen).filter(w => !take.includes(w));
+  return shuffle(take.concat(sample(rest, Math.max(0, n - take.length))));
+}
+const PREP = { in: 'in the box', on: 'on the table', under: 'under the table' };
+const sentenceFor = (w, pl, n, prep) => n === 1 ? `There is ${art(w)} ${PREP[prep]}.` : `There are ${NUMW[n]} ${pl} ${PREP[prep]}.`;
 const GEN = {
   /* Reading and writing, part 1: is the sentence about the picture right? */
   tick() {
@@ -1014,13 +1070,6 @@ const GEN = {
     }
     return shuffle(qs);
   },
-  /* Reading and writing, part 3: put the jumbled letters in order */
-  unscramble() {
-    return sample(SCR, 5).map(w => {
-      let l; do { l = shuffle(w.split('')); } while (l.join('') === w);
-      return { kind: 'scr', w, p: PW[w].p, letters: l.map((ch, i) => ({ ch, i })), say: w };
-    });
-  },
   /* Listening, part 4: colour the thing the right colour */
   colour() {
     return Array.from({ length: 5 }, () => {
@@ -1038,18 +1087,51 @@ const GEN = {
       return { kind: 'where', w, p: PW[w].p, target, say: `The ${w} is ${target} the ${target === 'in' ? 'box' : 'table'}.`, scenes: shuffle(['in', 'on', 'under']) };
     });
   },
-  /* spelling: pick the missing letter, anywhere in the word */
-  gap() {
-    return sample(spellPool(3, 7), 5).map(w => {
-      const gi = rnd(w.length);
-      return { kind: 'gap', w, p: IDX[w], gi, say: w, choices: letterChoices(w, gi) };
+  /* 1. fill in the missing letters: one to three letters missing, mostly at the end like do__ (door) */
+  fill(opt) {
+    return pickPractice(6, 3, 8, opt && opt.hard).map(w => {
+      const L = w.length, k = L <= 3 ? 1 : L <= 5 ? 1 + rnd(2) : 1 + rnd(3), r = Math.random();
+      const s = r < 0.55 ? L - k : r < 0.85 ? (L - k - 1 >= 1 ? 1 + rnd(L - k - 1) : L - k) : (L - k >= 2 ? 0 : L - k);
+      const miss = w.slice(s, s + k), dist = [];
+      miss.split('').forEach(c => { const t = CONFUSE[c]; if (t && !miss.includes(t) && !dist.includes(t)) dist.push(t); });
+      sample('abcdefghijklmnopqrstuvwxyz'.split('').filter(c => !miss.includes(c) && !dist.includes(c)), 3).forEach(c => { if (dist.length < 3) dist.push(c); });
+      return { kind: 'fill', w, p: IDX[w], pre: w.slice(0, s), post: w.slice(s + k), miss, say: w,
+        tiles: shuffle(miss.split('').concat(dist.slice(0, 3))).map((ch, i) => ({ ch, i })) };
     });
   },
-  /* spelling: put the jumbled letters of a word he knows in order */
-  scramble() {
-    return sample(spellPool(3, 7), 5).map(w => {
-      let l; do { l = shuffle(w.split('')); } while (l.join('') === w);
-      return { kind: 'scr', w, p: IDX[w], letters: l.map((ch, i) => ({ ch, i })), say: w };
+  /* 2. remove the wrong letter: marcket -> market, boall -> ball */
+  wrong(opt) {
+    return pickPractice(6, 3, 9, opt && opt.hard).map(w => {
+      let show = '', tries = 0;
+      do {
+        if (Math.random() < 0.4) { const i = rnd(w.length); show = w.slice(0, i + 1) + w[i] + w.slice(i + 1); }          // a doubled letter: baall
+        else { const i = 1 + rnd(w.length - 1); show = w.slice(0, i) + pickOne('cekhgkswrtnaoul'.split('')) + w.slice(i); }   // an extra letter: marcket
+        tries++;
+      } while ((show === w || IDX[show] || POOL.some(x => x.w === show)) && tries < 40);
+      return { kind: 'wrong', w, p: IDX[w], show, say: w };
+    });
+  },
+  /* 3. match the pictures with the words: three rounds of four pairs */
+  matchw(opt) {
+    const hard = hardWords().filter(w => /^[a-z]+$/.test(w) && w.length <= 8);
+    const seenPic = new Set(), picks = [];
+    for (const w of hard.slice(0, 3).concat(shuffle(spellPool(3, 8)), shuffle(BANK_ORDER.filter(x => /^[a-z]+$/.test(x) && x.length <= 8)))) {
+      const p = IDX[w]; if (!p || seenPic.has(p) || picks.some(x => x.w === w)) continue;
+      seenPic.add(p); picks.push({ w, p }); if (picks.length === 12) break;
+    }
+    const mixed = shuffle(picks);
+    return [0, 1, 2].map(r => ({ kind: 'match', pairs: mixed.slice(r * 4, r * 4 + 4), say: '' }));
+  },
+  /* 4. match the picture with the short sentence: only the number and the place change between the pictures */
+  matchs() {
+    const preps = ['in', 'on', 'under'];
+    return Array.from({ length: 6 }, () => {
+      const [w, pl] = pickOne(COUNTABLE), n = 1 + rnd(3), prep = pickOne(preps);
+      const others = preps.filter(x => x !== prep), nums = [1, 2, 3].filter(x => x !== n);
+      const opts = [{ n, prep }, { n, prep: pickOne(others) }, { n: pickOne(nums), prep }];
+      const used = new Set(opts.map(o => o.n + o.prep));
+      opts.push(pickOne([{ n, prep: others[0] }, { n, prep: others[1] }, { n: nums[0], prep }, { n: nums[1], prep }].filter(o => !used.has(o.n + o.prep))));
+      return { kind: 'scene', w, p: PW[w].p, n, prep, say: sentenceFor(w, pl, n, prep), options: shuffle(opts) };
     });
   },
   /* spelling: look at the word, cover it, write it from memory, check */
@@ -1078,39 +1160,57 @@ function sceneSVG(s, e) {
     : s === 'on' ? t(58) + table(58) : table(24) + t(84);
   return `<svg class="scene" viewBox="0 0 100 100" aria-hidden="true">${inner}</svg>`;
 }
+function sceneN(s, e, n) {
+  const size = n === 1 ? 40 : n === 2 ? 32 : 26, xs = n === 1 ? [50] : n === 2 ? [34, 66] : [22, 50, 78];
+  const items = y => xs.map(x => `<text x="${x}" y="${y}" text-anchor="middle" font-size="${size}">${e}</text>`).join('');
+  const table = top => `<rect x="10" y="${top}" width="80" height="8" rx="2" fill="#a8702f"/><rect x="16" y="${top + 8}" width="7" height="${80 - top}" fill="#8a5a2b"/><rect x="77" y="${top + 8}" width="7" height="${80 - top}" fill="#8a5a2b"/>`;
+  const inner = s === 'in' ? items(66) + '<rect x="14" y="62" width="72" height="30" rx="4" fill="#c98a45"/><rect x="10" y="58" width="80" height="8" rx="3" fill="#a8702f"/>'
+    : s === 'on' ? items(58) + table(58) : table(24) + items(84);
+  return `<svg class="scene" viewBox="0 0 100 100" aria-hidden="true">${inner}</svg>`;
+}
 /*SP-END*/
 const SPK = {
-  tick: { title: 'Đúng hay sai', en: 'Tick or cross', part: 'Đọc và viết · Phần 1', icon: '✅', group: 'starters' },
-  yesno: { title: 'Có hay không', en: 'Yes or no', part: 'Đọc và viết · Phần 2', icon: '🙋', group: 'starters' },
-  unscramble: { title: 'Xếp chữ cái', en: 'Mixed-up letters', part: 'Đọc và viết · Phần 3', icon: '🔤', group: 'starters' },
-  colour: { title: 'Nghe và tô màu', en: 'Listen and colour', part: 'Nghe · Phần 4', icon: '🎨', group: 'starters' },
-  where: { title: 'Nó ở đâu?', en: 'Where is it?', part: 'Nghe · Phần 4', icon: '📦', group: 'starters' },
-  number: { title: 'Nghe và chọn số', en: 'Listen and tap the number', part: 'Nghe · Phần 2', icon: '🔢', group: 'starters' },
-  gap: { title: 'Chọn chữ còn thiếu', en: 'Missing letter', part: 'Từ con đã học', icon: '🔡', group: 'spell' },
-  scramble: { title: 'Xếp chữ thành từ', en: 'Unscramble', part: 'Từ con đã học', icon: '🔀', group: 'spell' },
-  copy: { title: 'Nhìn, che, viết', en: 'Look, cover, write', part: 'Từ con đã học', icon: '✍️', group: 'spell' },
-  trace: { title: 'Tô cả từ', en: 'Trace the word', part: 'Từ con đã học', icon: '🖍️', group: 'spell', n: 4 }
+  fill: { title: 'Điền chữ cái còn thiếu', en: 'Fill in the missing letters', desc: 'Ví dụ: do__ → door', icon: '🔤', group: 'main', n: 6 },
+  wrong: { title: 'Gạch bỏ chữ cái thừa', en: 'Remove the extra letter', desc: 'Ví dụ: boall → ball', icon: '❌', group: 'main', n: 6 },
+  matchw: { title: 'Nối hình với từ', en: 'Match pictures and words', desc: 'Nối mỗi hình với từ đúng', icon: '🖼️', group: 'main', n: 3 },
+  matchs: { title: 'Nối hình với câu', en: 'Match pictures and sentences', desc: 'Đúng số lượng và đúng vị trí', icon: '🔢', group: 'main', n: 6 },
+  tick: { title: 'Đúng hay sai', en: 'Tick or cross', part: 'Đọc và viết · Phần 1', icon: '✅', group: 'more' },
+  yesno: { title: 'Có hay không', en: 'Yes or no', part: 'Đọc và viết · Phần 2', icon: '🙋', group: 'more' },
+  colour: { title: 'Nghe và tô màu', en: 'Listen and colour', part: 'Nghe · Phần 4', icon: '🎨', group: 'more' },
+  where: { title: 'Nó ở đâu?', en: 'Where is it?', part: 'Nghe · Phần 4', icon: '📦', group: 'more' },
+  number: { title: 'Nghe và chọn số', en: 'Listen and tap the number', part: 'Nghe · Phần 2', icon: '🔢', group: 'more' },
+  copy: { title: 'Nhìn, che, viết', en: 'Look, cover, write', part: 'Từ con đã học', icon: '✍️', group: 'more' },
+  trace: { title: 'Tô cả từ', en: 'Trace the word', part: 'Từ con đã học', icon: '🖍️', group: 'more', n: 4 }
 };
 function practiceMenu() {
   view = 'practice';
   const tints = ['#ef6f88', '#7a55e8', '#f0a63a', '#45a0ca', '#3ba3b4', '#58c46e'];
-  const cards = g => Object.entries(SPK).filter(([k, i]) => i.group === g).map(([k, i], n) => `
+  const best = (k, i) => `⭐ cao nhất ${(S.sp && S.sp[k]) || 0} / ${i.n || 5}`;
+  const main = Object.entries(SPK).filter(([k, i]) => i.group === 'main').map(([k, i], n) => `
+      <button class="unit big4" data-act="spstart" data-key="${k}" style="--tint:${tints[n % tints.length]}">
+        <span class="letters">${i.icon}</span><span class="uname"><b>${i.title}</b><br>${i.en}</span>
+        <span class="uname ex">${i.desc}</span><span class="uname">${best(k, i)}</span></button>`).join('');
+  const more = Object.entries(SPK).filter(([k, i]) => i.group === 'more').map(([k, i], n) => `
       <button class="unit" data-act="spstart" data-key="${k}" style="--tint:${tints[n % tints.length]}">
         <span class="letters">${i.icon}</span><span class="uname"><b>${i.title}</b><br>${i.en} · ${i.part}</span>
-        <span class="uname">⭐ cao nhất ${(S.sp && S.sp[k]) || 0} / ${i.n || 5}</span></button>`).join('');
-  app.innerHTML = topbar() + `<section class="hello"><div><h1>Luyện tập</h1><p>Mỗi trò chơi có vài câu hỏi ngắn</p></div><button class="btn" data-act="home">⬅ Quay lại</button></section>
-    <h2 class="sec">Luyện viết từ</h2>
-    <section class="map">${cards('spell')}</section>
-    <h2 class="sec">Giống bài thi Starters</h2>
-    <section class="map">${cards('starters')}</section>`;
+        <span class="uname">${best(k, i)}</span></button>`).join('');
+  const hard = hardWords();
+  app.innerHTML = topbar() + `<section class="hello"><div><h1>Luyện tập</h1><p>Con thích chơi trò nào? Chọn nhé!</p></div><button class="btn" data-act="home">⬅ Quay lại</button></section>
+    <section class="map" aria-label="Bốn trò chính">${main}</section>
+    ${hard.length ? `<section class="daily" aria-label="Từ con hay viết sai">
+      <div class="dpics" aria-hidden="true">${hard.slice(0, 6).map(w => `<span class="pic">${firstPic(IDX[w])}</span>`).join('')}</div>
+      <div class="dtext"><b>Từ con hay viết sai</b><span>${esc(hard.slice(0, 8).join(', '))}</span></div>
+      <button class="btn go" data-act="sphard">Luyện các từ này</button></section>` : ''}
+    <h2 class="sec">Trò chơi khác</h2>
+    <section class="map">${more}</section>`;
 }
-function startSP(key) {
-  M = { type: 'sp', key, qs: GEN[key](), qi: 0, right: 0, miss: false, lock: false, gain0: S.stars, lv0: level() };
+function startSP(key, opt) {
+  M = { type: 'sp', key, opt, qs: GEN[key](opt), qi: 0, right: 0, miss: false, lock: false, gain0: S.stars, lv0: level() };
   view = 'mission'; renderSP();
 }
 function renderSP() {
   const tok = ++TOK, info = SPK[M.key], q = M.qs[M.qi];
-  M.lock = false; M.miss = false; M.sel = null; M.fill = []; M.phase = 'look'; M.cmiss = 0; M.relook = false; M.cfill = []; COACH.qMiss = 0; armIdle(22000);
+  M.lock = false; M.miss = false; M.sel = null; M.fill = []; M.phase = 'look'; M.cmiss = 0; M.relook = false; M.cfill = []; M.ffill = []; M.fmiss = 0; M.msel = null; M.mdone = 0; COACH.qMiss = 0; armIdle(22000);
   app.innerHTML = `<header class="mhead"><button class="x" data-act="practice" aria-label="Back to practice">✕</button>
     <div class="mtitle"><h2>${info.title}</h2><p>${info.en} · ${info.part}</p></div>
     <div class="dots" aria-hidden="true">${M.qs.map((_, i) => `<i class="${i < M.qi ? 'on' : i === M.qi ? 'now' : ''}"></i>`).join('')}</div></header>
@@ -1123,11 +1223,6 @@ function renderSP() {
     html = `<div class="card big"><div class="pic xl" style="font-size:min(30vw,150px)">${q.pic}</div><div class="say">${esc(q.say)}</div></div>
       <div class="tf"><button class="yes" data-act="sptf" data-a="1" aria-label="${q.yn ? 'Yes' : 'Right'}">${lab[0]}</button><button class="no" data-act="sptf" data-a="0" aria-label="${q.yn ? 'No' : 'Wrong'}">${lab[1]}</button></div>
       <div class="row">${hear}</div>`;
-  } else if (q.kind === 'scr') {
-    html = `<div class="card big"><div class="pic xl" style="font-size:min(28vw,130px)">${q.p}</div></div>
-      <div class="slots" id="slots">${q.w.split('').map(() => '<div class="sl"></div>').join('')}</div>
-      <div class="slots" id="tiles">${q.letters.map(l => `<button class="ltile" data-act="spletter" data-i="${l.i}">${l.ch}</button>`).join('')}</div>
-      <div class="row">${hear}<button class="btn" data-act="spclear">🧽 Xóa</button></div>`;
   } else if (q.kind === 'col') {
     html = `<div class="prompt">${hear}<span class="ptext">${esc(q.say)}</span></div>
       <div class="choices" ${three}>${q.items.map(it => `<button class="choice grey" style="font-size:min(18vw,90px)" data-act="spobj" data-w="${esc(it.w)}" aria-label="${esc(it.w)}"><span class="pic">${it.p}</span></button>`).join('')}</div>
@@ -1136,10 +1231,26 @@ function renderSP() {
   } else if (q.kind === 'where') {
     html = `<div class="prompt">${hear}<span class="ptext">${esc(q.say)}</span></div>
       <div class="choices" ${three}>${q.scenes.map(s => `<button class="choice" data-act="spscene" data-s="${s}" aria-label="${s}">${sceneSVG(s, q.p)}</button>`).join('')}</div>`;
-  } else if (q.kind === 'gap') {
-    html = `<div class="card big"><div class="pic xl" style="font-size:min(26vw,120px)">${q.p}</div><div class="gapword">${esc(q.w.slice(0, q.gi))}<span class="gap" id="gap">&nbsp;</span>${esc(q.w.slice(q.gi + 1))}</div></div>
-      <div class="slots">${q.choices.map(c => `<button class="ltile" data-act="spgap" data-ch="${c}">${c}</button>`).join('')}</div>
-      <div class="row">${hear}</div><p class="hint">Chữ cái nào còn thiếu?</p>`;
+  } else if (q.kind === 'fill') {
+    const gaps = q.miss.split('').map(() => '<span class="gap fg"></span>').join('');
+    const card = `<div class="card big"><div class="pic xl" style="font-size:min(26vw,120px)">${q.p}</div><div class="gapword" id="fword">${esc(q.pre)}${gaps}${esc(q.post)}</div></div>`;
+    html = S.write === 'keys'
+      ? `${card}<input id="fftype" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" autocomplete="off" aria-label="Gõ các chữ cái còn thiếu">
+         <div class="row">${hear}<button class="btn go" data-act="spfcheck">Kiểm tra ✓</button></div><p class="hint" id="fhint">Gõ các chữ cái còn thiếu nhé!</p>`
+      : `${card}<div class="slots" id="ftiles">${q.tiles.map(l => `<button class="ltile" data-act="spft" data-i="${l.i}">${l.ch}</button>`).join('')}</div>
+         <div class="row">${hear}<button class="btn" data-act="spfclear">🧽 Xóa</button></div><p class="hint">Điền các chữ cái còn thiếu nhé!</p>`;
+  } else if (q.kind === 'wrong') {
+    html = `<div class="card big"><div class="pic xl" style="font-size:min(26vw,120px)">${q.p}</div><div class="word" id="wrword" style="min-height:1.2em"></div></div>
+      <div class="slots" id="wl">${q.show.split('').map((c, i) => `<button class="ltile" data-act="spwl" data-i="${i}">${c}</button>`).join('')}</div>
+      <div class="row">${hear}</div><p class="hint">Chạm vào chữ cái thừa để bỏ đi nhé!</p>`;
+  } else if (q.kind === 'match') {
+    html = `<div class="mcols"><div class="mcol" id="mpics">${shuffle(q.pairs).map(x => `<button class="mpic" data-act="spmp" data-w="${esc(x.w)}" aria-label="${esc(x.w)}"><span class="pic">${x.p}</span></button>`).join('')}</div>
+      <div class="mcol" id="mwords">${shuffle(q.pairs).map(x => `<button class="mword" data-act="spmw" data-w="${esc(x.w)}">${esc(x.w)}</button>`).join('')}</div></div>
+      <p class="hint">Chạm vào hình, rồi chạm vào từ đúng nhé!</p>`;
+  } else if (q.kind === 'scene') {
+    html = `<div class="prompt">${hear}<span class="ptext">${esc(q.say)}</span></div>
+      <div class="choices">${q.options.map(o => `<button class="choice" data-act="spscn" data-k="${o.n}|${o.prep}" aria-label="${o.n} ${o.prep}">${sceneN(o.prep, q.p, o.n)}</button>`).join('')}</div>
+      <p class="hint">Chọn hình đúng cả số lượng và vị trí nhé!</p>`;
   } else if (q.kind === 'lcwc') {
     html = `<div class="card big" id="ccard"><div class="pic xl" style="font-size:min(26vw,120px)">${q.p}</div><div class="word" id="cword"></div></div><div id="cbody" class="stage" style="padding:0"></div>`;
   } else if (q.kind === 'trace') {
@@ -1154,16 +1265,18 @@ function renderSP() {
   $('#stage').innerHTML = html + `<p class="hint">${M.qi + 1} / ${M.qs.length}</p>`;
   if (q.kind === 'lcwc') paintCopy();
   if (q.kind === 'trace') traceInit(q.w, true);
-  speakSoon(q.say, tok);
+  if (q.say) speakSoon(q.say, tok);
 }
 function spOK(el) {
   if (M.lock) return;
+  const q0 = M.qs[M.qi]; if (q0 && HARD_KINDS[q0.kind] && !M.miss) markHard(q0.w, false);
   M.lock = true; sfx(true); if (el) burst(el);
   coachRight(!M.miss);
   if (!M.miss) { M.right++; award(1); }
   setTimeout(() => { M.qi++; if (M.qi >= M.qs.length) spDone(); else renderSP(); }, 1000);
 }
 function spBad(el) {
+  const q0 = M.qs[M.qi]; if (q0 && HARD_KINDS[q0.kind] && !M.miss) markHard(q0.w, true);
   sfx(false); M.miss = true; coachWrong();
   if (el) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
 }
@@ -1201,6 +1314,18 @@ function paintCopy() {
     }
   }
 }
+function fillOK() {
+  document.querySelectorAll('#fword .fg').forEach(g => g.classList.add('ok'));
+  spOK($('#fword'));
+}
+function fillMiss(el) {
+  spBad(el); M.fmiss++;
+  setTimeout(() => {
+    if (M.lock) return;
+    ACT.spfclear(); const i = $('#fftype'); if (i) i.value = '';
+    if (M.fmiss >= 2) { const q = M.qs[M.qi]; document.querySelectorAll('#fword .fg').forEach((g, k) => { g.dataset.g = q.miss[k]; g.classList.add('hint'); }); }   // two misses: faint hint letters
+  }, 700);
+}
 function copyMiss(el) {
   spBad(el); M.cmiss++;
   setTimeout(() => {
@@ -1224,10 +1349,12 @@ function letterChoices(word, idx) {
 function cwOK(el) {
   M.cw.lock = true; sfx(true); if (el) burst(el);
   const first = !M.cwMissed[M.cw.wi];
+  if (first) markHard(M.cw.w.w, false);
   coachRight(first); if (first) award(1);
   setTimeout(() => { M.i++; if (M.i >= M.u.words.length * 2) nextStep(); else STEPS.copy(); }, 900);
 }
 function cwMiss(el) {
+  if (!M.cwMissed[M.cw.wi]) markHard(M.cw.w.w, true);
   sfx(false); M.cwMissed[M.cw.wi] = true; M.cw.miss++; coachWrong();
   if (el) { el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
   setTimeout(() => {
@@ -1349,7 +1476,59 @@ const ACT = {
   dhear() { say(M.words[M.i].w); },
   dshuffle() { M.words = shuffle(M.words); M.i = 0; deckScreen(); },
   spstart(t) { startSP(t.dataset.key); },
-  spagain() { startSP(M.key); },
+  spagain() { startSP(M.key, M.opt); },
+  sphard() { startSP('fill', { hard: true }); },
+  spft(t) {
+    if (M.lock) return;
+    const q = M.qs[M.qi], i = +t.dataset.i;
+    M.ffill.push(i); t.disabled = true;
+    document.querySelectorAll('#fword .fg')[M.ffill.length - 1].textContent = q.tiles[i].ch;
+    if (M.ffill.length === q.miss.length) {
+      const got = M.ffill.map(k => q.tiles[k].ch).join('');
+      if (got === q.miss) fillOK(); else fillMiss($('#fword'));
+    }
+  },
+  spfclear() {
+    M.ffill = [];
+    document.querySelectorAll('#fword .fg').forEach(g => { g.textContent = ''; });
+    document.querySelectorAll('#ftiles .ltile').forEach(b => { b.disabled = false; });
+  },
+  spfcheck() {
+    if (M.lock) return;
+    const q = M.qs[M.qi], inp = $('#fftype'); if (!inp) return;
+    const v = (inp.value || '').toLowerCase().replace(/[^a-z]/g, '');
+    if (v === q.miss) fillOK(); else fillMiss(inp);
+  },
+  spwl(t) {
+    if (M.lock) return;
+    const q = M.qs[M.qi], i = +t.dataset.i;
+    if (q.show.slice(0, i) + q.show.slice(i + 1) === q.w) {
+      t.classList.add('gone');
+      document.querySelectorAll('#wl .ltile').forEach(b => { b.disabled = true; });
+      $('#wrword').textContent = q.w;
+      spOK($('#wl'));
+    } else spBad(t);
+  },
+  spmp(t) {
+    if (M.lock || t.classList.contains('done')) return;
+    document.querySelectorAll('#mpics .sel').forEach(x => x.classList.remove('sel'));
+    t.classList.add('sel'); M.msel = t.dataset.w;
+  },
+  spmw(t) {
+    if (M.lock || t.classList.contains('done')) return;
+    say(t.dataset.w);
+    if (!M.msel) { document.querySelectorAll('#mpics .mpic').forEach(b => { b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); }); return; }
+    const pic = [...document.querySelectorAll('#mpics .mpic')].find(b => b.dataset.w === M.msel);
+    if (t.dataset.w === M.msel) {
+      pic.classList.remove('sel'); pic.classList.add('done'); t.classList.add('done');
+      sfx(true); M.msel = null; M.mdone++;
+      if (M.mdone === M.qs[M.qi].pairs.length) spOK($('#mwords'));
+    } else {
+      markHard(M.msel, true);
+      pic.classList.remove('sel'); M.msel = null; spBad(t);
+    }
+  },
+  spscn(t) { if (M.lock) return; const q = M.qs[M.qi]; t.dataset.k === q.n + '|' + q.prep ? spOK(t) : spBad(t); },
   sphear() { say(M.qs[M.qi].say); },
   sptf(t) { if (M.lock) return; ((t.dataset.a === '1') === M.qs[M.qi].answer) ? spOK(t) : spBad(t); },
   spscene(t) { if (M.lock) return; M.qs[M.qi].target === t.dataset.s ? spOK(t) : spBad(t); },
