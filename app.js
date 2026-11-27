@@ -171,7 +171,7 @@ function unlockVoice() {
 }
 document.addEventListener('pointerdown', unlockVoice, { once: false, passive: true });
 function voicePack(n) {
-  if (!VP.packs[n]) VP.packs[n] = fetch('voice/pack-' + n + '.bin').then(r => { if (!r.ok) throw new Error('pack'); return r.arrayBuffer(); }).catch(e => { delete VP.packs[n]; throw e; });
+  if (!VP.packs[n]) VP.packs[n] = fetch('voice/' + (window.VOICE_PACKS || [])[n]).then(r => { if (!r.ok) throw new Error('pack'); return r.arrayBuffer(); }).catch(e => { delete VP.packs[n]; throw e; });
   return VP.packs[n];
 }
 function playVoice(e, text, id) {
@@ -204,7 +204,7 @@ function nameLine(tpl) {
   if (hasClip(full)) return full;
   return /I'm \{n\}/.test(tpl) ? 'Hi!' : tpl.replace(/,?\s*\{n\}/, '');
 }
-function loadAudioIndex() { ['voice/index.js'].forEach(f => { try { const sc = document.createElement('script'); sc.src = f; sc.onerror = () => {}; document.head.appendChild(sc); } catch (e) {} }); }
+function loadAudioIndex() { ['voice/index.js'].forEach(f => { try { const sc = document.createElement('script'); sc.src = f + '?t=' + Math.floor(Date.now() / 60000); sc.onerror = () => {}; document.head.appendChild(sc); } catch (e) {} }); }
 /* Vietnamese guidance is spoken only when the device has a real Vietnamese voice; it never falls back to an English voice */
 const viVoice = () => voices.find(v => /^vi([-_]|$)/i.test(v.lang || '')) || null;
 function sayVi(text) {
