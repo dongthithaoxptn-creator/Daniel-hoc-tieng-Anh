@@ -155,46 +155,10 @@ let voices = [];
 const loadVoices = () => { try { voices = speechSynthesis.getVoices() || []; } catch (e) { voices = []; } };
 loadVoices();
 try { speechSynthesis.onvoiceschanged = loadVoices; } catch (e) {}
-/* English only. Mac novelty voices (Albert, Cellos, Zarvox...) are skipped: they sing or distort words. */
-const NOVELTY = ['albert', 'bad news', 'bahh', 'bells', 'boing', 'bubbles', 'cellos', 'deranged', 'good news', 'hysterical', 'jester', 'organ', 'superstar', 'trinoids', 'whisper', 'wobble', 'zarvox', 'fred', 'junior', 'kathy', 'ralph', 'princess'];
-const voiceKey = v => v.voiceURI || v.name;
-const englishVoices = () => voices.filter(v => /^en([-_]|$)/i.test(v.lang || '') && !NOVELTY.some(n => v.name.toLowerCase().includes(n)));
-function pickVoice() {
-  const en = englishVoices();
-  if (S.voice) { const chosen = en.find(v => voiceKey(v) === S.voice); if (chosen) return chosen; }
-  const us = en.filter(v => /^en[-_]us$/i.test(v.lang));
-  const pool = us.length ? us : en;
-  const names = ['google us english', 'samantha', 'ava', 'allison', 'nicky', 'karen', 'serena', 'zira', 'aria', 'jenny'];
-  const rank = v => {
-    const n = v.name.toLowerCase(); let r = 0;
-    if (/premium|enhanced/.test(n)) r -= 20;
-    const i = names.findIndex(p => n.includes(p)); if (i >= 0) r -= 12 - i;
-    return r;
-  };
-  return pool.slice().sort((a, b) => rank(a) - rank(b))[0] || null;
-}
 let sayId = 0, curAudio = null;
 const slug = t => String(t).toLowerCase().replace(/[^a-z0-9]/g, '');
 function stopAudio() { try { if (curAudio) { curAudio.pause(); curAudio = null; } } catch (e) {} }
-/* the computer voice */
-function ttsSay(text, id) {
-  return new Promise(res => {
-    try {
-      speechSynthesis.cancel();
-      setTimeout(() => {
-        if (id !== sayId) return res();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = 'en-US'; const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
-        u.rate = S.rate; u.pitch = 1.05;
-        let done = false; const fin = () => { if (!done) { done = true; res(); } };
-        u.onend = fin; u.onerror = fin; setTimeout(fin, 9000);
-        speechSynthesis.speak(u);
-      }, 80);
-    } catch (e) { res(); }
-  });
-}
-/* Daniel's voice: clips made with the same natural voice as the IH randomiser (Kokoro "Bella"), kept in a few pack files.
-   Order: that voice -> a book recording (computer version) -> the device voice */
+/* Daniel's voice: clips made with the same natural voice as the IH randomiser (Kokoro "Bella"), kept in a few pack files. It is the only English voice. */
 const VP = { packs: {}, el: null };
 function voiceEl() { if (!VP.el) { try { VP.el = new Audio(); VP.el.preload = 'auto'; } catch (e) {} } return VP.el; }
 /* iPad Safari only lets a sound start if the player was first started by a tap, so one shared player is opened with the first touch */
@@ -214,13 +178,14 @@ function playVoice(e, text, id) {
   return new Promise(res => {
     let done = false, mine = null;
     const fin = () => { if (done) return; done = true; if (mine) { try { URL.revokeObjectURL(mine); } catch (x) {} } res(); };
-    const fail = () => { if (done) return; done = true; if (id === sayId) sayOld(text, id).then(res); else res(); };
+    const fail = () => { if (done) return; done = true; res(); };
     voicePack(e[0]).then(buf => {
       if (id !== sayId) return fin();
       const a = voiceEl(); if (!a) return fail();
       try { speechSynthesis.cancel(); } catch (x) {}
       mine = URL.createObjectURL(new Blob([buf.slice(e[1], e[1] + e[2])], { type: 'audio/mpeg' }));
       curAudio = a; a.onended = fin; a.onerror = fail; a.src = mine;
+      try { a.defaultPlaybackRate = a.playbackRate = Math.min(1.25, Math.max(0.7, (S.rate || 0.85) / 0.85)); } catch (x) {}
       const p = a.play(); if (p && p.catch) p.catch(fail);
       setTimeout(fin, 12000);
     }).catch(fail);
@@ -230,24 +195,16 @@ function say(text) {
   const id = ++sayId;
   stopAudio();
   const V = window.VOICE_IDX, e = V && V[slug(text)];
-  return e ? playVoice(e, text, id) : sayOld(text, id);
+  return e ? playVoice(e, text, id) : Promise.resolve();
 }
-/* a real recording when one exists for the word (computer version with the audio folder), otherwise the computer voice */
-function sayOld(text, id) {
-  const A = window.WORD_AUDIO, file = A && A[slug(text)];
-  if (!file) return ttsSay(text, id);
-  return new Promise(res => {
-    const fallback = () => { if (id === sayId) ttsSay(text, id).then(res); else res(); };
-    try {
-      try { speechSynthesis.cancel(); } catch (e) {}
-      const a = new Audio('audio/' + file); curAudio = a;
-      a.onended = () => res(); a.onerror = fallback;
-      const p = a.play(); if (p && p.catch) p.catch(fallback);
-      setTimeout(res, 6000);
-    } catch (e) { fallback(); }
-  });
+/* lines that include the child's name: use the name when a clip for it exists, otherwise leave the name out */
+const hasClip = t => !!(window.VOICE_IDX && window.VOICE_IDX[slug(t)]);
+function nameLine(tpl) {
+  const full = tpl.replace('{n}', ken());
+  if (hasClip(full)) return full;
+  return /I'm \{n\}/.test(tpl) ? 'Hi!' : tpl.replace(/,?\s*\{n\}/, '');
 }
-function loadAudioIndex() { ['voice/index.js', 'audio/index.js'].forEach(f => { try { const sc = document.createElement('script'); sc.src = f; sc.onerror = () => {}; document.head.appendChild(sc); } catch (e) {} }); }
+function loadAudioIndex() { ['voice/index.js'].forEach(f => { try { const sc = document.createElement('script'); sc.src = f; sc.onerror = () => {}; document.head.appendChild(sc); } catch (e) {} }); }
 /* Vietnamese guidance is spoken only when the device has a real Vietnamese voice; it never falls back to an English voice */
 const viVoice = () => voices.find(v => /^vi([-_]|$)/i.test(v.lang || '')) || null;
 function sayVi(text) {
@@ -688,7 +645,7 @@ const STEPS = {
     speakSoon(letterSpeech(ch, M.u.words), tok, 'letter');
   },
   talk() {
-    const t = M.talk[M.i], text = t[0].replace('{kid}', kid()), spoken = t[0].replace('{kid}', ken()), tok = ++TOK;
+    const t = M.talk[M.i], text = t[0].replace('{kid}', kid()), spoken = nameLine(t[0].replace('{kid}', '{n}')), tok = ++TOK;
     $('#stage').innerHTML = `<div class="card big"><div class="pic xl" style="font-size:min(26vw,130px)">${t[1]}</div><div class="say">${esc(text)}</div></div>
       <div class="row"><button class="btn round" data-act="saytalk" aria-label="Hear it again">🔊</button><button class="btn go" data-act="talkdone">👍 Xong</button></div>
       <p class="hint">Con nói cho bố mẹ nghe, rồi bố mẹ bấm "Xong" nhé!</p>`;
@@ -909,7 +866,7 @@ function rewardDaily() {
   app.innerHTML = topbar() + `<main class="reward"><div class="egg pop" id="egg" aria-hidden="true">🌟</div><h2>Xong 5 từ hôm nay!</h2><p>⭐ +${gained}${lvUp ? ' · 💪 Lên cấp sức mạnh!' : ''}</p><p>Con đã học ${f.days} ngày. Mai gặp lại nhé!</p>
     <button class="btn go" data-act="home">Về bản đồ</button></main>`;
   cheer(lvUp ? 'level' : 'daily', true);
-  sfx(true); burst($('#egg')); say(`Great job, ${ken()}! See you tomorrow!`);
+  sfx(true); burst($('#egg')); say(nameLine('Great job, {n}! See you tomorrow!'));
 }
 
 /* rewards */
@@ -928,7 +885,7 @@ function rewardUnit() {
     const e = $('#egg'); if (!e) return;
     e.classList.remove('wob'); e.classList.add('pop'); e.innerHTML = dinoSVG(dinoIdx(u));
     $('#rt').textContent = `${dinoName(dinoIdx(u))} đã nở! Xong ${u.extra ? u.title : 'Unit ' + n}!`;
-    sfx(true); burst(e); say(`Great job, ${ken()}!`);
+    sfx(true); burst(e); say(nameLine('Great job, {n}!'));
   });
 }
 function rewardReview() {
@@ -938,7 +895,7 @@ function rewardReview() {
   app.innerHTML = topbar() + `<main class="reward"><div class="egg pop" id="egg" aria-hidden="true">💪</div><h2>Tăng sức mạnh xong!</h2><p>⭐ +${gained}${lvUp ? ' · Lên cấp sức mạnh!' : ''}</p>
     <button class="btn go" data-act="home">Về bản đồ</button></main>`;
   cheer(lvUp ? 'level' : 'great', true);
-  sfx(true); burst($('#egg')); say(`Super strong, ${ken()}!`);
+  sfx(true); burst($('#egg')); say(nameLine('Super strong, {n}!'));
 }
 
 /* grown-up panel */
@@ -956,14 +913,13 @@ function syncText() {
     : 'Tiến độ chỉ được lưu trên thiết bị này. Mở trang khi đã đăng nhập Claude để đồng bộ.';
 }
 function openPanel() {
-  const o = $('#overlay'), en = pickVoice(), vi = viVoice(), nclips = window.WORD_AUDIO ? Object.keys(window.WORD_AUDIO).length : 0;
+  const o = $('#overlay'), vi = viVoice();
   o.hidden = false;
   o.innerHTML = `<div class="panel" role="dialog" aria-label="Cài đặt cho phụ huynh"><h2>Dành cho phụ huynh</h2>
     <label for="pname">Tên của bé</label><input id="pname" type="text" maxlength="20" value="${esc(S.name)}">
     <label for="pnick">Biệt danh ở nhà (dùng khi khen và nhắc)</label><input id="pnick" type="text" maxlength="20" value="${esc(S.nick || '')}" placeholder="${esc(S.name || 'Biệt danh')}">
-    <label for="pnameen">Cách đọc tên khi nói tiếng Anh (nếu giọng đọc sai, ví dụ: Dan-yuhl)</label><input id="pnameen" type="text" maxlength="30" value="${esc(S.nameEn || '')}" placeholder="${esc(S.name || '')}">
     <label for="pnickvi">Cách đọc biệt danh khi nói tiếng Việt (nếu giọng đọc sai, ví dụ: Đa-ni-eo)</label><input id="pnickvi" type="text" maxlength="30" value="${esc(S.nickVi || '')}" placeholder="${esc(S.nick || S.name || '')}">
-    <div class="row"><button class="btn" data-act="sayname">🔊 Nghe tên (tiếng Anh)</button><button class="btn" data-act="saynamevi">🔊 Nghe tên (tiếng Việt)</button></div>
+    <div class="row"><button class="btn" data-act="saynamevi">🔊 Nghe tên (tiếng Việt)</button></div>
     <label for="pcoach">Lời khen và nhắc nhở</label>
     <select id="pcoach"><option value="on" ${S.coach === false ? '' : 'selected'}>Bật</option><option value="off" ${S.coach === false ? 'selected' : ''}>Tắt</option></select>
     <label for="ppraise">Thêm lời khen của riêng bạn (mỗi dòng một câu, dùng {n} cho biệt danh)</label>
@@ -979,13 +935,8 @@ function openPanel() {
     <label for="pvi">Đọc hướng dẫn bằng giọng tiếng Việt</label>
     <select id="pvi" ${vi ? '' : 'disabled'}><option value="off" ${S.viSpeak ? '' : 'selected'}>Tắt (chỉ hiện chữ)</option><option value="on" ${S.viSpeak ? 'selected' : ''}>Bật</option></select>
     <p class="sync">${vi ? 'Giọng tiếng Việt tìm thấy: ' + esc(vi.name) : 'Thiết bị này không có giọng đọc tiếng Việt, nên hướng dẫn chỉ hiện trên màn hình.'}</p>
-    <label for="pvoice">Giọng đọc tiếng Anh</label>
-    <select id="pvoice"><option value="">Tự chọn giọng tốt nhất</option>${englishVoices().map(v => `<option value="${esc(voiceKey(v))}" ${S.voice === voiceKey(v) ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select>
-    <p class="sync">Giọng có chữ "Enhanced" hoặc "Premium" nghe tự nhiên hơn. Trên iPad, tải thêm ở: Cài đặt › Trợ năng › Nội dung được đọc › Giọng nói › Tiếng Anh (Settings › Accessibility › Spoken Content › Voices › English), rồi mở lại trang này.</p>
     <label for="prate">Tốc độ giọng đọc tiếng Anh</label><input id="prate" type="range" min="0.6" max="1.1" step="0.05" value="${S.rate}">
     <button class="btn" data-act="testvoice">🔊 Thử giọng</button>
-    <p class="sync">Giọng máy đang dùng: ${en ? esc(en.name) + ' (' + esc(en.lang) + ')' : 'không tìm thấy, dùng giọng mặc định của thiết bị'}</p>
-    <p class="sync">${nclips ? 'Bản ghi âm giọng người thật: ' + nclips + ' từ. Các từ còn lại dùng giọng máy.' : 'Chưa có thư mục audio, nên mọi từ dùng giọng máy.'}</p>
     <p class="sync">${syncText()}</p>
     <button class="btn danger" id="reset" data-act="reset">Xóa toàn bộ tiến độ</button>
     <button class="btn go" data-act="closepanel">Lưu và đóng</button></div>`;
@@ -1290,7 +1241,7 @@ function spDone() {
     <h2>Đúng ngay lần đầu: ${M.right}/${n}!</h2><p>⭐ +${gained}${lvUp ? ' · 💪 Lên cấp sức mạnh!' : ''}</p>
     <div class="row"><button class="btn go" data-act="spagain">Chơi lại</button><button class="btn" data-act="practice">Luyện thêm</button></div></main>`;
   cheer(lvUp ? 'level' : M.right >= n - 1 ? 'great' : 'tryagain', true);
-  sfx(true); burst($('.egg')); say(M.right >= 4 ? `Super, ${ken()}!` : `Good try, ${ken()}!`);
+  sfx(true); burst($('.egg')); say(nameLine(M.right >= 4 ? 'Super, {n}!' : 'Good try, {n}!'));
 }
 
 /* look, cover, write, check: the word is shown, then hidden, and he writes it from memory */
@@ -1459,7 +1410,7 @@ function idleFire() {
 const ACT = {
   start() { const v = $('#wname').value.trim(); S.name = v; S.skipName = !v; save(); view = 'home'; render(); },
   skipname() { S.skipName = true; save(); view = 'home'; render(); },
-  hero(t) { t.classList.remove('flex'); void t.offsetWidth; t.classList.add('flex'); say(`Hi ${ken()}! Let's learn English!`); },
+  hero(t) { t.classList.remove('flex'); void t.offsetWidth; t.classList.add('flex'); say(nameLine("Hi {n}! Let's learn English!")); },
   home() { dropRec(); view = 'home'; M = null; render(); },
   practice() { dropRec(); M = null; view = 'practice'; render(); },
   decks() { dropRec(); M = null; view = 'decks'; render(); },
@@ -1681,7 +1632,7 @@ const ACT = {
   sayword(t) { say(t.dataset.w); },
   clearink() { const k = $('#ink'); if (k && k._clear) k._clear(); },
   inkdone() { award(1); M.i++; if (M.i >= 2) nextStep(); else STEPS.letter(); },
-  saytalk() { say(M.talk[M.i][0].replace('{kid}', ken())); },
+  saytalk() { say(nameLine(M.talk[M.i][0].replace('{kid}', '{n}'))); },
   talkdone() { award(1); M.i++; if (M.i >= M.talk.length) nextStep(); else STEPS.talk(); },
   hear() { say(M.q[M.qi].say); },
   pick(t) {
@@ -1699,9 +1650,8 @@ const ACT = {
     }
   },
   coachpreview(t) { const pn = $('#pnick'); if (pn) S.nick = pn.value.trim(); const pc = $('#pcoach'); if (pc) S.coach = pc.value !== 'off'; const pp = $('#ppraise'), pd = $('#pnudge'); const lines = v => String(v || '').split('\n').map(x => x.trim()).filter(Boolean); if (pp) S.praise = lines(pp.value); if (pd) S.nudge = lines(pd.value); cheer(t.dataset.k, true); },
-  sayname() { const pe = $('#pnameen'), pn = $('#pname'); say('Hi ' + ((pe && pe.value.trim()) || (pn && pn.value.trim()) || ken()) + '! Great job!'); },
   saynamevi() { const pk = $('#pnickvi'), pn = $('#pnick'); sayVi(((pk && pk.value.trim()) || (pn && pn.value.trim()) || nick()) + ' yêu giỏi quá!'); },
-  testvoice() { S.rate = +$('#prate').value; const pv = $('#pvoice'); if (pv) S.voice = pv.value; say('Hello! This is how I sound.'); },
+  testvoice() { S.rate = +$('#prate').value; say('Hello! This is how I sound.'); },
   reset(t) {
     if (!resetArmed) { resetArmed = 1; t.textContent = 'Bấm lần nữa để xóa tất cả'; setTimeout(() => { resetArmed = 0; const b = $('#reset'); if (b) b.textContent = 'Xóa toàn bộ tiến độ'; }, 4000); return; }
     resetArmed = 0; const name = S.name; S = { ...fresh(), name }; save(); ACT.closepanel(null, true);
